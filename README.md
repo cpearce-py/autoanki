@@ -1,3 +1,7 @@
+[!WARNING]
+In case it's not painfully obvious. This was entirely vibe coded.
+Use at your own risk.
+
 # anki-cards
 
 Type an English sentence in a web page, get a French Anki card — translation,
