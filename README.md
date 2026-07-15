@@ -1,6 +1,6 @@
-[!WARNING]
-In case it's not painfully obvious. This was entirely vibe coded.
-Use at your own risk.
+>[!WARNING]
+>In case it's not painfully obvious. This was entirely vibe coded.
+>Use at your own risk.
 
 # anki-cards
 
