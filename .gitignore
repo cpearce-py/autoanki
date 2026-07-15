@@ -1,0 +1,16 @@
+# Secrets — never commit; use .env.example as the template
+.env
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Runtime artifacts (preview media awaiting approval)
+.previews/
+
+# Claude Code local (per-user) settings — launch.json stays shared
+.claude/settings.local.json
+
+# macOS
+.DS_Store

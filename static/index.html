@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Anki Cards — English → French</title>
+<style>
+  :root {
+    --bg: #f6f4ef; --card: #ffffff; --ink: #22252a; --muted: #6b7280;
+    --accent: #1d3557; --accent-ink: #ffffff; --ok: #2f7d4f; --warn: #b45309;
+    --err: #b3261e; --border: #e4e1d8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #191b1f; --card: #23262c; --ink: #e8e6e1; --muted: #9aa0a8;
+      --accent: #8fb4e8; --accent-ink: #10131a; --border: #33373e;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font-family: -apple-system, "Segoe UI", sans-serif; line-height: 1.5;
+  }
+  main { max-width: 640px; margin: 0 auto; padding: 40px 20px 80px; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; font-size: .95rem; }
+  #status { font-size: .85rem; margin-bottom: 16px; }
+  #status .bad { color: var(--err); }
+  textarea {
+    width: 100%; min-height: 90px; padding: 14px; font: inherit; resize: vertical;
+    border: 1px solid var(--border); border-radius: 10px;
+    background: var(--card); color: var(--ink);
+  }
+  textarea:focus { outline: 2px solid var(--accent); border-color: transparent; }
+  button {
+    font: inherit; font-weight: 600; border: none; border-radius: 10px;
+    padding: 12px 22px; cursor: pointer;
+  }
+  button:disabled { opacity: .5; cursor: default; }
+  .primary { background: var(--accent); color: var(--accent-ink); }
+  .ghost { background: transparent; color: var(--muted); }
+  .row { display: flex; gap: 10px; align-items: center; margin-top: 12px; }
+  #spinner { color: var(--muted); font-size: .9rem; display: none; }
+  #error { color: var(--err); margin-top: 14px; display: none; white-space: pre-wrap; }
+  #preview {
+    display: none; margin-top: 28px; background: var(--card);
+    border: 1px solid var(--border); border-radius: 14px; padding: 24px;
+  }
+  #preview .dup {
+    display: none; color: var(--warn); font-size: .9rem; margin-bottom: 12px;
+  }
+  #p-english { color: var(--muted); }
+  #p-french { font-size: 1.45rem; font-weight: 650; margin: 6px 0 14px; }
+  #p-image { max-width: 100%; max-height: 300px; border-radius: 10px; display: none; }
+  #p-notes { font-size: .92rem; margin-top: 10px; }
+  #p-notes ul { padding-left: 20px; margin: 8px 0; }
+  #p-notes b { color: var(--accent); }
+  #added { display: none; color: var(--ok); font-weight: 600; margin-top: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>English → French Anki cards</h1>
+  <p class="sub">Type a sentence, review the card, add it to your deck.</p>
+  <div id="status"></div>
+
+  <textarea id="sentence" placeholder="I ran out of coffee this morning." autofocus></textarea>
+  <div class="row">
+    <button class="primary" id="submit">Translate</button>
+    <span id="spinner">Building your card…</span>
+  </div>
+  <div id="error"></div>
+
+  <section id="preview">
+    <div class="dup" id="dup">⚠ You already have a card for this sentence — adding will fail unless you change it.</div>
+    <div id="p-english"></div>
+    <div id="p-french"></div>
+    <audio id="p-audio" controls style="display:none; width:100%; margin-bottom:10px;"></audio>
+    <img id="p-image" alt="">
+    <div id="p-notes"></div>
+    <div class="row">
+      <button class="primary" id="add">Add to deck</button>
+      <button class="ghost" id="discard">Discard</button>
+      <span id="added"></span>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let previewId = null;
+
+async function api(path, body) {
+  const r = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || `Request failed (${r.status})`);
+  return data;
+}
+
+async function loadStatus() {
+  try {
+    const h = await (await fetch("/api/health")).json();
+    $("status").innerHTML = h.anki_ok
+      ? `Model: ${h.llm_model} · Deck: ${h.deck}` +
+        (h.image_provider === "none" ? " · images off" : "") +
+        (h.tts_provider === "none" ? " · audio off" : "")
+      : `<span class="bad">${h.anki_error}</span>`;
+  } catch { $("status").innerHTML = '<span class="bad">Backend unreachable.</span>'; }
+}
+loadStatus();
+
+$("submit").onclick = async () => {
+  const sentence = $("sentence").value.trim();
+  if (!sentence) return;
+  $("error").style.display = "none";
+  $("preview").style.display = "none";
+  $("added").style.display = "none";
+  $("submit").disabled = true;
+  $("spinner").style.display = "inline";
+  try {
+    const p = await api("/api/preview", { sentence });
+    previewId = p.preview_id;
+    $("p-english").textContent = p.english;
+    $("p-french").textContent = p.french;
+    $("p-notes").innerHTML = p.notes_html;
+    $("dup").style.display = p.duplicate ? "block" : "none";
+    $("p-image").style.display = p.image_url ? "block" : "none";
+    if (p.image_url) $("p-image").src = p.image_url;
+    $("p-audio").style.display = p.audio_url ? "block" : "none";
+    if (p.audio_url) $("p-audio").src = p.audio_url;
+    $("add").disabled = false;
+    $("preview").style.display = "block";
+  } catch (e) {
+    $("error").textContent = e.message;
+    $("error").style.display = "block";
+  } finally {
+    $("submit").disabled = false;
+    $("spinner").style.display = "none";
+  }
+};
+
+$("sentence").addEventListener("keydown", e => {
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) $("submit").click();
+});
+
+$("add").onclick = async () => {
+  $("add").disabled = true;
+  $("error").style.display = "none";
+  try {
+    const res = await api("/api/add", { preview_id: previewId });
+    $("added").textContent = `✓ Added to “${res.deck}”`;
+    $("added").style.display = "inline";
+    $("sentence").value = "";
+    $("sentence").focus();
+  } catch (e) {
+    $("error").textContent = e.message;
+    $("error").style.display = "block";
+    $("add").disabled = false;
+  }
+};
+
+$("discard").onclick = () => {
+  $("preview").style.display = "none";
+  previewId = null;
+  $("sentence").focus();
+};
+</script>
+</body>
+</html>
