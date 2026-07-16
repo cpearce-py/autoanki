@@ -79,7 +79,6 @@ class MainTests(unittest.TestCase):
             "notes_html": "",
             "image_name": image.name,
             "audio_name": audio.name,
-            "duplicate": False,
             "created_at": time.time(),
         }
 
@@ -93,17 +92,24 @@ class MainTests(unittest.TestCase):
         self.assertTrue(image.exists())
         self.assertTrue(audio.exists())
 
-    @patch("server.main.anki.add_note")
-    def test_duplicate_preview_cannot_be_added_via_api(self, add_note):
-        main._previews["duplicate"] = {
-            "duplicate": True,
-            "created_at": time.time(),
-        }
-
-        response = self.client.post("/api/add", json={"preview_id": "duplicate"})
+    @patch("server.main.media.fetch_audio")
+    @patch("server.main.media.fetch_image")
+    @patch("server.main.llm.generate_card")
+    @patch("server.main.anki.is_duplicate", return_value=True)
+    def test_duplicate_returns_before_llm_or_media_requests(
+        self, is_duplicate, generate_card, fetch_image, fetch_audio
+    ):
+        response = self.client.post(
+            "/api/preview", json={"sentence": "I ran out of coffee."}
+        )
 
         self.assertEqual(response.status_code, 409)
-        add_note.assert_not_called()
+        self.assertEqual(
+            response.json()["detail"], "This sentence already exists in the deck."
+        )
+        generate_card.assert_not_called()
+        fetch_image.assert_not_called()
+        fetch_audio.assert_not_called()
 
 
 if __name__ == "__main__":

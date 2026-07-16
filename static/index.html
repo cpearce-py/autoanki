@@ -46,9 +46,6 @@
     display: none; margin-top: 28px; background: var(--card);
     border: 1px solid var(--border); border-radius: 14px; padding: 24px;
   }
-  #preview .dup {
-    display: none; color: var(--warn); font-size: .9rem; margin-bottom: 12px;
-  }
   #warnings { display: none; color: var(--warn); font-size: .9rem; margin-bottom: 12px; }
   #p-english { color: var(--muted); }
   #p-french { font-size: 1.45rem; font-weight: 650; margin: 6px 0 14px; }
@@ -73,7 +70,6 @@
   <div id="error"></div>
 
   <section id="preview">
-    <div class="dup" id="dup">⚠ You already have a card for this sentence. Add is disabled.</div>
     <div id="warnings"></div>
     <div id="p-english"></div>
     <div id="p-french"></div>
@@ -146,14 +142,13 @@ $("submit").onclick = async () => {
     $("p-english").textContent = p.english;
     $("p-french").textContent = p.french;
     $("p-notes").innerHTML = p.notes_html;
-    $("dup").style.display = p.duplicate ? "block" : "none";
     $("warnings").textContent = (p.warnings || []).join(" ");
     $("warnings").style.display = p.warnings?.length ? "block" : "none";
     $("p-image").style.display = p.image_url ? "block" : "none";
     if (p.image_url) $("p-image").src = p.image_url;
     $("p-audio").style.display = p.audio_url ? "block" : "none";
     if (p.audio_url) $("p-audio").src = p.audio_url;
-    $("add").disabled = p.duplicate;
+    $("add").disabled = false;
     $("preview").style.display = "block";
   } catch (e) {
     $("error").textContent = e.message;

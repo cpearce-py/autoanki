@@ -39,7 +39,8 @@ cards are simply created text-only.
   otherwise spend minutes thinking per card (~20 s vs ~4 min on qwen3.5).
 - **Deck placement:** recent Anki versions ignore `deckName` in AnkiConnect's
   `addNote`, so the backend explicitly moves new cards with `changeDeck`.
-- **Duplicates** are detected on the English field and blocked before adding.
+- **Duplicates** are detected on the English field before any LLM or media API
+  request is made.
 - Preview media lives in `.previews/` until you approve the card, then it's
   stored into Anki's media collection and deleted locally. Abandoned previews
   are discarded by the browser or cleaned up after an hour.

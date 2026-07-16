@@ -95,6 +95,8 @@ def preview(body: SentenceIn):
         duplicate = anki.is_duplicate(sentence)
     except anki.AnkiUnavailable as e:
         raise HTTPException(503, str(e))
+    if duplicate:
+        raise HTTPException(409, "This sentence already exists in the deck.")
 
     try:
         card = llm.generate_card(sentence)
@@ -133,7 +135,6 @@ def preview(body: SentenceIn):
         "notes_html": _notes_html(card),
         "image_name": image_name,
         "audio_name": audio_name,
-        "duplicate": duplicate,
         "created_at": time.time(),
     }
     return {
@@ -143,7 +144,6 @@ def preview(body: SentenceIn):
         "notes_html": _previews[pid]["notes_html"],
         "image_url": f"/media/{image_name}" if image_name else None,
         "audio_url": f"/media/{audio_name}" if audio_name else None,
-        "duplicate": duplicate,
         "warnings": warnings,
     }
 
@@ -159,9 +159,6 @@ def add(body: PreviewIn):
     p = _previews.get(body.preview_id)
     if not p:
         raise HTTPException(404, "Preview expired — submit the sentence again.")
-    if p.get("duplicate"):
-        raise HTTPException(409, "This sentence already exists in the deck.")
-
     picture_field = audio_field = ""
     stored_media = []
     try:
