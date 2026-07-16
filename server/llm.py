@@ -4,6 +4,7 @@ import re
 
 import httpx
 from openai import OpenAI
+from pydantic import BaseModel, ConfigDict, Field
 
 from . import config
 
@@ -23,18 +24,43 @@ Given an English sentence, respond with ONLY a JSON object (no markdown fences, 
 
 Keep every field concise. The JSON must be valid."""
 
-_client = OpenAI(base_url=config.LLM_BASE_URL, api_key=config.LLM_API_KEY)
+_client = OpenAI(
+    base_url=config.LLM_BASE_URL,
+    api_key=config.LLM_API_KEY,
+    timeout=config.LLM_TIMEOUT,
+)
 
-REQUIRED_KEYS = {"french", "vocab", "grammar", "register", "image_prompt"}
+
+class VocabItem(BaseModel):
+    model_config = ConfigDict(strict=True, str_strip_whitespace=True, extra="ignore")
+
+    french: str = Field(min_length=1, max_length=200)
+    english: str = Field(min_length=1, max_length=200)
+    note: str = Field(default="", max_length=300)
+
+
+class CardContent(BaseModel):
+    model_config = ConfigDict(strict=True, str_strip_whitespace=True, extra="ignore")
+
+    french: str = Field(min_length=1, max_length=1000)
+    vocab: list[VocabItem] = Field(min_length=2, max_length=5)
+    grammar: str = Field(max_length=1000)
+    usage_register: str = Field(
+        validation_alias="register", serialization_alias="register", max_length=500
+    )
+    image_prompt: str = Field(min_length=1, max_length=500)
 
 
 def _extract_json(text: str) -> dict:
     # Thinking models (e.g. qwen) may wrap output in <think> blocks or code fences.
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end <= start:
+    start = text.find("{")
+    if start == -1:
         raise ValueError(f"no JSON object in LLM response: {text[:200]!r}")
-    return json.loads(text[start : end + 1])
+    value, _ = json.JSONDecoder().raw_decode(text[start:])
+    if not isinstance(value, dict):
+        raise ValueError("LLM response was not a JSON object")
+    return value
 
 
 # Ollama's OpenAI-compatible endpoint can't turn off "thinking", which makes
@@ -53,14 +79,20 @@ def _complete(messages: list[dict]) -> str:
                 "stream": False,
                 "think": False,
                 "format": "json",
-                "options": {"temperature": 0.4},
+                "options": {
+                    "temperature": 0.4,
+                    "num_predict": config.LLM_MAX_OUTPUT_TOKENS,
+                },
             },
-            timeout=300,
+            timeout=config.LLM_TIMEOUT,
         )
         r.raise_for_status()
         return r.json()["message"]["content"] or ""
     resp = _client.chat.completions.create(
-        model=config.LLM_MODEL, messages=messages, temperature=0.4
+        model=config.LLM_MODEL,
+        messages=messages,
+        temperature=0.4,
+        max_tokens=config.LLM_MAX_OUTPUT_TOKENS,
     )
     return resp.choices[0].message.content or ""
 
@@ -71,15 +103,23 @@ def generate_card(sentence: str) -> dict:
         {"role": "user", "content": sentence},
     ]
     last_err = None
-    for attempt in range(2):
+    for _ in range(2):
+        text = ""
         try:
-            card = _extract_json(_complete(messages))
-            missing = REQUIRED_KEYS - card.keys()
-            if missing:
-                raise ValueError(f"LLM response missing keys: {missing}")
-            if not isinstance(card["vocab"], list):
-                card["vocab"] = []
-            return card
-        except (ValueError, json.JSONDecodeError) as e:
+            text = _complete(messages)
+            return CardContent.model_validate(_extract_json(text)).model_dump(by_alias=True)
+        except ValueError as e:
             last_err = e
+            messages.extend(
+                [
+                    {"role": "assistant", "content": text},
+                    {
+                        "role": "user",
+                        "content": (
+                            "Return the same answer again as one valid JSON object "
+                            "with exactly the requested value types."
+                        ),
+                    },
+                ]
+            )
     raise RuntimeError(f"LLM returned unusable output after 2 attempts: {last_err}")

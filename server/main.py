@@ -1,15 +1,18 @@
 """FastAPI app: preview a card, then commit it to Anki on approval."""
 import html
+import logging
+import time
 import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import anki, config, llm, media
 
 app = FastAPI(title="anki-cards")
+logger = logging.getLogger(__name__)
 
 # Previews awaiting approval, keyed by preview id. In-memory is fine: single
 # user, and an unapproved preview is worthless after a restart anyway.
@@ -17,11 +20,32 @@ _previews: dict[str, dict] = {}
 
 
 class SentenceIn(BaseModel):
-    sentence: str
+    sentence: str = Field(min_length=1, max_length=1000)
 
 
 class PreviewIn(BaseModel):
     preview_id: str
+
+
+def _discard_preview(preview_id: str) -> bool:
+    preview = _previews.pop(preview_id, None)
+    if not preview:
+        return False
+    for key in ("image_name", "audio_name"):
+        if preview.get(key):
+            (config.PREVIEW_DIR / preview[key]).unlink(missing_ok=True)
+    return True
+
+
+def _cleanup_expired_previews() -> None:
+    cutoff = time.time() - config.PREVIEW_TTL_SECONDS
+    for preview_id, preview in list(_previews.items()):
+        if preview.get("created_at", 0) < cutoff:
+            _discard_preview(preview_id)
+
+    for path in config.PREVIEW_DIR.iterdir():
+        if path.is_file() and path.stat().st_mtime < cutoff:
+            path.unlink(missing_ok=True)
 
 
 def _notes_html(card: dict) -> str:
@@ -62,6 +86,7 @@ def health():
 
 @app.post("/api/preview")
 def preview(body: SentenceIn):
+    _cleanup_expired_previews()
     sentence = body.sentence.strip()
     if not sentence:
         raise HTTPException(400, "Empty sentence.")
@@ -78,10 +103,13 @@ def preview(body: SentenceIn):
 
     pid = uuid.uuid4().hex
     image_name = audio_name = None
+    warnings = []
 
     try:
         img = media.fetch_image(card["image_prompt"])
     except Exception:
+        logger.exception("Image generation failed for preview %s", pid)
+        warnings.append("Image generation failed; the card will be text-only.")
         img = None  # a card without a picture beats a failed card
     if img:
         image_name = f"{pid}.{img[1]}"
@@ -90,6 +118,10 @@ def preview(body: SentenceIn):
     try:
         audio = media.fetch_audio(card["french"])
     except Exception:
+        logger.exception("Audio generation failed for preview %s", pid)
+        warnings.append(
+            "Audio generation failed; the card will have no pronunciation audio."
+        )
         audio = None
     if audio:
         audio_name = f"{pid}.{audio[1]}"
@@ -101,6 +133,8 @@ def preview(body: SentenceIn):
         "notes_html": _notes_html(card),
         "image_name": image_name,
         "audio_name": audio_name,
+        "duplicate": duplicate,
+        "created_at": time.time(),
     }
     return {
         "preview_id": pid,
@@ -110,28 +144,40 @@ def preview(body: SentenceIn):
         "image_url": f"/media/{image_name}" if image_name else None,
         "audio_url": f"/media/{audio_name}" if audio_name else None,
         "duplicate": duplicate,
+        "warnings": warnings,
     }
+
+
+@app.post("/api/discard")
+def discard(body: PreviewIn):
+    return {"discarded": _discard_preview(body.preview_id)}
 
 
 @app.post("/api/add")
 def add(body: PreviewIn):
+    _cleanup_expired_previews()
     p = _previews.get(body.preview_id)
     if not p:
         raise HTTPException(404, "Preview expired — submit the sentence again.")
+    if p.get("duplicate"):
+        raise HTTPException(409, "This sentence already exists in the deck.")
 
     picture_field = audio_field = ""
+    stored_media = []
     try:
         if p["image_name"]:
             stored = anki.store_media(
                 f"ankicards-{p['image_name']}",
                 (config.PREVIEW_DIR / p["image_name"]).read_bytes(),
             )
+            stored_media.append(stored)
             picture_field = f'<img src="{stored}">'
         if p["audio_name"]:
             stored = anki.store_media(
                 f"ankicards-{p['audio_name']}",
                 (config.PREVIEW_DIR / p["audio_name"]).read_bytes(),
             )
+            stored_media.append(stored)
             audio_field = f"[sound:{stored}]"
 
         note_id = anki.add_note(
@@ -143,15 +189,20 @@ def add(body: PreviewIn):
                 "Audio": audio_field,
             }
         )
-    except anki.AnkiUnavailable as e:
-        raise HTTPException(503, str(e))
-    except RuntimeError as e:
-        raise HTTPException(502, str(e))
+    except Exception as e:
+        for filename in reversed(stored_media):
+            try:
+                anki.delete_media(filename)
+            except Exception:
+                logger.exception("Could not roll back Anki media %s", filename)
+        if isinstance(e, anki.AnkiUnavailable):
+            raise HTTPException(503, str(e)) from e
+        if isinstance(e, RuntimeError):
+            raise HTTPException(502, str(e)) from e
+        logger.exception("Unexpected failure while adding preview %s", body.preview_id)
+        raise HTTPException(500, "Could not add the card.") from e
 
-    for name in (p["image_name"], p["audio_name"]):
-        if name:
-            (config.PREVIEW_DIR / name).unlink(missing_ok=True)
-    del _previews[body.preview_id]
+    _discard_preview(body.preview_id)
     return {"note_id": note_id, "deck": config.ANKI_DECK}
 
 

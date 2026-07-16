@@ -49,6 +49,7 @@
   #preview .dup {
     display: none; color: var(--warn); font-size: .9rem; margin-bottom: 12px;
   }
+  #warnings { display: none; color: var(--warn); font-size: .9rem; margin-bottom: 12px; }
   #p-english { color: var(--muted); }
   #p-french { font-size: 1.45rem; font-weight: 650; margin: 6px 0 14px; }
   #p-image { max-width: 100%; max-height: 300px; border-radius: 10px; display: none; }
@@ -64,7 +65,7 @@
   <p class="sub">Type a sentence, review the card, add it to your deck.</p>
   <div id="status"></div>
 
-  <textarea id="sentence" placeholder="I ran out of coffee this morning." autofocus></textarea>
+  <textarea id="sentence" maxlength="1000" placeholder="I ran out of coffee this morning." autofocus></textarea>
   <div class="row">
     <button class="primary" id="submit">Translate</button>
     <span id="spinner">Building your card…</span>
@@ -72,7 +73,8 @@
   <div id="error"></div>
 
   <section id="preview">
-    <div class="dup" id="dup">⚠ You already have a card for this sentence — adding will fail unless you change it.</div>
+    <div class="dup" id="dup">⚠ You already have a card for this sentence. Add is disabled.</div>
+    <div id="warnings"></div>
     <div id="p-english"></div>
     <div id="p-french"></div>
     <audio id="p-audio" controls style="display:none; width:100%; margin-bottom:10px;"></audio>
@@ -89,6 +91,22 @@
 <script>
 const $ = id => document.getElementById(id);
 let previewId = null;
+
+function clearPreviewMedia() {
+  $("p-audio").pause();
+  $("p-audio").removeAttribute("src");
+  $("p-audio").load();
+  $("p-image").removeAttribute("src");
+}
+
+async function discardPreview() {
+  const id = previewId;
+  previewId = null;
+  if (id) {
+    try { await api("/api/discard", { preview_id: id }); } catch {}
+  }
+  clearPreviewMedia();
+}
 
 async function api(path, body) {
   const r = await fetch(path, {
@@ -116,6 +134,7 @@ loadStatus();
 $("submit").onclick = async () => {
   const sentence = $("sentence").value.trim();
   if (!sentence) return;
+  await discardPreview();
   $("error").style.display = "none";
   $("preview").style.display = "none";
   $("added").style.display = "none";
@@ -128,11 +147,13 @@ $("submit").onclick = async () => {
     $("p-french").textContent = p.french;
     $("p-notes").innerHTML = p.notes_html;
     $("dup").style.display = p.duplicate ? "block" : "none";
+    $("warnings").textContent = (p.warnings || []).join(" ");
+    $("warnings").style.display = p.warnings?.length ? "block" : "none";
     $("p-image").style.display = p.image_url ? "block" : "none";
     if (p.image_url) $("p-image").src = p.image_url;
     $("p-audio").style.display = p.audio_url ? "block" : "none";
     if (p.audio_url) $("p-audio").src = p.audio_url;
-    $("add").disabled = false;
+    $("add").disabled = p.duplicate;
     $("preview").style.display = "block";
   } catch (e) {
     $("error").textContent = e.message;
@@ -156,6 +177,7 @@ $("add").onclick = async () => {
     $("added").style.display = "inline";
     $("sentence").value = "";
     $("sentence").focus();
+    previewId = null;
   } catch (e) {
     $("error").textContent = e.message;
     $("error").style.display = "block";
@@ -163,9 +185,9 @@ $("add").onclick = async () => {
   }
 };
 
-$("discard").onclick = () => {
+$("discard").onclick = async () => {
+  await discardPreview();
   $("preview").style.display = "none";
-  previewId = null;
   $("sentence").focus();
 };
 </script>

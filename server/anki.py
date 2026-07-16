@@ -1,9 +1,12 @@
 """AnkiConnect client: note type setup, duplicate check, note creation."""
 import base64
+import logging
 
 import httpx
 
 from . import config
+
+logger = logging.getLogger(__name__)
 
 
 class AnkiUnavailable(Exception):
@@ -17,11 +20,15 @@ def _invoke(action: str, **params):
             json={"action": action, "version": 6, "params": params},
             timeout=15,
         )
-    except httpx.TransportError as e:
+        r.raise_for_status()
+        data = r.json()
+    except (httpx.HTTPError, ValueError) as e:
         raise AnkiUnavailable(
-            "Can't reach Anki. Make sure the Anki app is running (with the AnkiConnect add-on)."
+            "Can't get a valid response from Anki. Make sure the app is running "
+            "with the AnkiConnect add-on."
         ) from e
-    data = r.json()
+    if not isinstance(data, dict):
+        raise AnkiUnavailable("AnkiConnect returned an invalid response.")
     if data.get("error"):
         raise RuntimeError(f"AnkiConnect {action}: {data['error']}")
     return data.get("result")
@@ -85,17 +92,36 @@ def is_duplicate(english: str) -> bool:
 
 def store_media(filename: str, data: bytes) -> str:
     """Store bytes in Anki's media collection; returns the actual stored filename."""
-    return _invoke(
+    stored = _invoke(
         "storeMediaFile", filename=filename, data=base64.b64encode(data).decode()
     )
+    if not stored:
+        raise RuntimeError("AnkiConnect storeMediaFile returned no filename.")
+    return stored
+
+
+def delete_media(filename: str):
+    """Remove a previously stored file, used to roll back a failed note add."""
+    _invoke("deleteMediaFile", filename=filename)
 
 
 def add_note(fields: dict) -> int:
     ensure_setup()
     note_id = _invoke("addNote", note=_note_payload(fields))
+    if not note_id:
+        raise RuntimeError("AnkiConnect addNote returned no note id.")
     # Some Anki versions ignore deckName on addNote and file the card in the
     # notetype's last-used deck; move the cards explicitly to be safe.
-    cards = _invoke("findCards", query=f"nid:{note_id}")
-    if cards:
-        _invoke("changeDeck", cards=cards, deck=config.ANKI_DECK)
+    # The note already exists after addNote succeeds, so a move failure must not
+    # be reported as an add failure (which could encourage a duplicate retry).
+    try:
+        cards = _invoke("findCards", query=f"nid:{note_id}")
+        if cards:
+            _invoke("changeDeck", cards=cards, deck=config.ANKI_DECK)
+    except Exception:
+        logger.exception(
+            "Note %s was added but could not be moved to %s",
+            note_id,
+            config.ANKI_DECK,
+        )
     return note_id

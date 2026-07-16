@@ -8,11 +8,11 @@ from . import config
 
 
 def fetch_image(image_prompt: str) -> tuple[bytes, str] | None:
-    """Returns (bytes, extension) or None if no provider configured / lookup failed."""
+    """Returns (bytes, extension) or None if no provider is configured."""
     if config.IMAGE_PROVIDER == "openai" and config.OPENAI_API_KEY:
         client = OpenAI(api_key=config.OPENAI_API_KEY)
         resp = client.images.generate(
-            model="gpt-image-1", prompt=image_prompt, size="1024x1024", quality="low"
+            model="gpt-image-2", prompt=image_prompt, size="1024x1024", quality="low"
         )
         return base64.b64decode(resp.data[0].b64_json), "png"
 
@@ -23,10 +23,12 @@ def fetch_image(image_prompt: str) -> tuple[bytes, str] | None:
             headers={"Authorization": config.PEXELS_API_KEY},
             timeout=20,
         )
+        r.raise_for_status()
         photos = r.json().get("photos") or []
         if not photos:
             return None
-        img = httpx.get(photos[0]["src"]["medium"], timeout=20)
+        img = httpx.get(photos[0]["src"]["medium"], timeout=20, follow_redirects=True)
+        img.raise_for_status()
         return img.content, "jpg"
 
     return None
@@ -37,10 +39,7 @@ def fetch_audio(french: str) -> tuple[bytes, str] | None:
     if config.TTS_PROVIDER == "openai" and config.OPENAI_API_KEY:
         client = OpenAI(api_key=config.OPENAI_API_KEY)
         resp = client.audio.speech.create(
-            model="gpt-4o-mini-tts",
-            voice=config.TTS_VOICE,
-            input=french,
-            instructions="Speak in clear, natural French.",
+            model="tts-1", voice=config.TTS_VOICE, input=french
         )
         return resp.content, "mp3"
     return None
